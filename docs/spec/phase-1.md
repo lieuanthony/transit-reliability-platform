@@ -106,7 +106,100 @@ flowchart LR
 | Static loader (not drawn) | Loads the GTFS zip into schedule tables on startup or on demand | FR-1 |
 | Actuator (not drawn) | Health indicator and Micrometer metrics | FR-6 |
 
-Suggested packages: `poll`, `parse`, `domain`, `persistence`, `outbox`, `schedule`, `config`. Keep `domain` free of Spring and protobuf imports so it is easy to unit test.
+## Project structure
+
+The repo is a monorepo: every phase lives in one repository, each in its own top-level folder. Phase 1 creates only `ingest-service/`, but the root is laid out so later phases slot in without moving anything. `com.example.transit` is a placeholder for your own package name.
+
+```
+transit-reliability-platform/
+├── README.md                     setup, config, architecture (under one page)
+├── CLAUDE.md
+├── .gitignore                    build/, .gradle/, .idea/, *.iml, .env
+├── .env.example                  template for secrets (API key); real .env is git-ignored
+├── docker-compose.yml            Postgres + Redpanda (+ Redpanda Console) for local dev
+├── settings.gradle.kts           root Gradle build; include("ingest-service")
+├── gradle/
+│   ├── libs.versions.toml        version catalog: every dependency version in one place
+│   └── wrapper/                  Gradle wrapper (commit it)
+├── gradlew, gradlew.bat
+├── scripts/
+│   └── capture-fixtures.sh       M1: saves 20–30 realtime snapshots as .pb files
+├── docs/
+│   ├── README.md
+│   ├── spec/phase-1.md
+│   └── adr/                      README.md, template.md, NNN-title.md
+├── ingest-service/               Phase 1 (this spec)
+├── pipeline/                     Phase 3, Python (not created yet)
+└── deploy/                       Phase 4, Kubernetes manifests (not created yet)
+```
+
+Why a root Gradle build with a subproject: `./gradlew` runs from the repo root, the wrapper and version catalog are shared, and a second JVM service later is one `include(...)` line.
+
+Why `docker-compose.yml` at the root: later phases (Python pipeline) use the same Postgres and Kafka.
+
+### ingest-service
+
+```
+ingest-service/
+├── build.gradle.kts
+└── src/
+    ├── main/
+    │   ├── java/com/example/transit/ingest/
+    │   │   ├── IngestApplication.java      Spring Boot entry point
+    │   │   ├── config/        @ConfigurationProperties for agency settings (feed URLs,
+    │   │   │                  poll interval, bounding box, agency id), Kafka and scheduling beans
+    │   │   ├── domain/        records (VehiclePosition, StopPrediction), value types
+    │   │   │                  (BoundingBox, ServiceDate), validation rules, reject reasons
+    │   │   ├── poll/          per-feed polling loop, HTTP client, backoff policy,
+    │   │   │                  "last processed header timestamp" tracking            FR-2
+    │   │   ├── parse/         protobuf FeedMessage → domain records, entity validation FR-3
+    │   │   ├── persistence/   realtime inserts (ON CONFLICT), poll_log              FR-4
+    │   │   ├── outbox/        outbox row writing, relay, event envelope + payload JSON FR-5
+    │   │   ├── schedule/      static GTFS zip reading, feed_version handling, loader FR-1
+    │   │   └── observability/ health indicator, metric names and registration       FR-6
+    │   └── resources/
+    │       ├── application.yml               all agency-specific values (NFR-4)
+    │       ├── application-local.yml         overrides for docker-compose ports
+    │       └── db/migration/
+    │           └── V1__init.sql              Flyway; never edit after merge, add V2__...
+    └── test/
+        ├── java/com/example/transit/ingest/  mirrors main packages
+        │   ├── domain/        *Test  (unit, no Spring)
+        │   ├── parse/         *Test  (unit, uses fixtures)
+        │   ├── persistence/   *IT    (Testcontainers Postgres)
+        │   ├── outbox/        *IT    (Testcontainers Postgres + Redpanda)
+        │   ├── schedule/      *IT
+        │   └── replay/        *IT    full poll cycle against recorded fixtures
+        └── resources/
+            ├── fixtures/
+            │   ├── vehicle-positions/   <unix-timestamp>.pb
+            │   ├── trip-updates/        <unix-timestamp>.pb
+            │   └── static/              tiny hand-made GTFS zips: valid, malformed
+            └── schemas/
+                ├── vehicle-position-observed.v1.schema.json
+                └── stop-prediction-observed.v1.schema.json
+```
+
+**Package dependency rules.** Arrows mean "may import":
+
+- `domain` imports nothing from Spring, protobuf, JDBC or Kafka, so it is plain Java and fast to unit test.
+- `parse` → `domain` and the protobuf bindings.
+- `persistence`, `outbox`, `schedule` → `domain` and Spring/JDBC.
+- `poll` → `parse`, `persistence`, `outbox`. It is the only package that wires the flow together.
+- `config` and `observability` can be used by any package.
+
+You can enforce these rules with an ArchUnit test later. That's optional for Phase 1.
+
+**Naming conventions**
+
+- Unit tests end in `Test` and run with `./gradlew test`. Integration tests end in `IT` and run with `./gradlew integrationTest`. Keeping them separate keeps the unit loop fast while Testcontainers tests stay slower.
+- Each test method or `@DisplayName` starts with the criterion id it proves, e.g. `FR4_2_duplicateStopPredictionIsNoOp`.
+- Flyway files are `V<n>__<snake_case>.sql`.
+- Kafka topics follow the Event schema section. Metric names start with `ingest.` (e.g. `ingest.entities.rejected`, tagged by `feed` and `reason`).
+
+**Protobuf.** Use the published `org.mobilitydata:gtfs-realtime-bindings` artifact instead of generating Java from `.proto` yourself. That means no protobuf Gradle plugin for Phase 1.
+
+**Secrets.** The API key goes in `.env` (git-ignored) and is referenced from `application.yml` as `${TRANSIT_API_KEY:}`. Everything else agency-specific lives in `application.yml`.
 
 ## Event schema
 
@@ -262,7 +355,7 @@ Four milestones, each ending in something that runs. Plan on 3 to 5 weeks total 
    - [ ] FR-6 health indicator and Micrometer metrics, viewable at `/actuator/prometheus`.
    - [ ] Start the 7-day soak, then check off the definition of done.
 
-Workflow for each item: update the spec if reality disagrees with it, write the tests from the acceptance criteria, implement by hand, then ask AI to review the diff against the spec.
+Workflow for each item: update the spec if reality disagrees with it, ask AI for test cases from the acceptance criteria, write the tests, implement by hand, run tests, ask AI for a spec review of the diff, then run `/code-review` before merging.
 
 ## Open questions
 

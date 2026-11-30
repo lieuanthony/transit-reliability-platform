@@ -286,28 +286,15 @@ Partial index on `created_at WHERE published_at IS NULL` keeps the relay's query
 
 ## Architecture decisions
 
-Each ADR is drafted here and then moved into `docs/adr/NNN-title.md` in the repo. ADR-004 and ADR-005 are left open on purpose: deciding them is part of your spec work.
+Accepted ADRs live in `docs/adr/NNN-title.md`; see the [ADR index](../adr/README.md). ADR-004 and ADR-005 are left open on purpose: deciding them is part of your spec work.
 
-**ADR-001: Postgres is the source of truth, Kafka is the distribution channel.** Accepted.
-
-- Context: Downstream phases need both queryable history and a live stream.
-- Options: (a) Kafka only, with consumers building their own stores; (b) Postgres only, with consumers polling; (c) both.
-- Decision: (c). Every observation is written to Postgres first. Kafka carries events derived from those rows.
-- Consequences: Replaying history means querying Postgres, not rewinding Kafka. Kafka retention can stay short (7 days).
-
-**ADR-002: Idempotency through database unique constraints.** Accepted.
-
-- Context: Feeds repeat entities across snapshots, and the service will restart mid-poll.
-- Options: (a) in-memory "seen" cache; (b) Redis set; (c) natural-key unique constraints with `ON CONFLICT DO NOTHING`.
-- Decision: (c). It survives restarts and needs no extra infrastructure.
-- Consequences: The natural keys in the Data model section must truly be unique. Verify this against a real feed in milestone M1.
-
-**ADR-003: Transactional outbox for event publishing.** Accepted.
-
-- Context: Writing to Postgres and publishing to Kafka in the same request can't be atomic. A crash between them loses or duplicates events.
-- Options: (a) publish after commit and hope; (b) transactional outbox with a relay; (c) CDC with Debezium.
-- Decision: (b). The observation row and its `outbox_event` row are written in one transaction. A scheduled relay publishes unsent rows and sets `published_at`.
-- Consequences: Delivery is at-least-once, so consumers dedupe on `eventId`. Debezium stays an option if the relay becomes a bottleneck.
+| ID | Decision | Status |
+| --- | --- | --- |
+| [ADR-001](../adr/001-postgres-source-of-truth.md) | Postgres is the source of truth, Kafka is the distribution channel | Accepted |
+| [ADR-002](../adr/002-idempotency-via-unique-constraints.md) | Idempotency through database unique constraints | Accepted |
+| [ADR-003](../adr/003-transactional-outbox.md) | Transactional outbox for event publishing | Accepted |
+| ADR-004 | How to persist (open, below) | Open |
+| ADR-005 | Polling concurrency model (open, below) | Open |
 
 **ADR-004: How to persist (open).** Spring Data JPA/Hibernate vs. jOOQ vs. plain `JdbcClient`. Consider: the workload is bulk inserts with `ON CONFLICT`, which JPA handles poorly. Write up the trade-offs and decide before M2.
 
